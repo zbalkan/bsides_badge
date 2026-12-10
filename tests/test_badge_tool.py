@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from argparse import Namespace
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,6 +59,43 @@ class BadgeToolTests(unittest.TestCase):
         self.assertEqual(badge_tool.main([]), 0)
         self.assertEqual(print_mock.call_args_list[-1],
                          call("Battery voltage: 4.100 V"))
+
+    def test_emulator_error_is_reported_without_traceback(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        from emulator import cli
+        with patch.object(cli, "build", side_effect=cli.EmulatorError("Unknown firmware asset: sprite.bin")), redirect_stderr(StringIO()) as stderr:
+            self.assertEqual(badge_tool.main(["emulator", "build"]), 1)
+        self.assertEqual(stderr.getvalue(), "error: Unknown firmware asset: sprite.bin\n")
+
+    def test_unexpected_physical_value_error_propagates(self):
+        with patch.object(badge_tool, "command_init", side_effect=ValueError("unexpected")):
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                badge_tool.main(["init"])
+
+    def test_unexpected_emulator_value_error_propagates(self):
+        from emulator import cli
+        with patch.object(cli, "build", side_effect=ValueError("unexpected")):
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                badge_tool.main(["emulator", "build"])
+
+    def test_select_test_suites(self):
+        for options, suites in (([], ["emulator/tests/unit", "tests"]),
+                                (["--app"], ["tests"]),
+                                (["--emulator"], ["emulator/tests/unit"])):
+            with self.subTest(options=options), patch.object(badge_tool.subprocess, "run", return_value=Mock(returncode=0)) as run:
+                self.assertEqual(badge_tool.main(["test", *options]), 0)
+                self.assertEqual(run.call_args_list, [
+                    call([sys.executable, "-m", "unittest", "discover", "-s", suite, "-v"], cwd=ROOT)
+                    for suite in suites
+                ])
+
+    def test_all_suites_run_even_if_first_fails(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+        with patch.object(badge_tool.subprocess, "run", side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run, redirect_stderr(StringIO()):
+            self.assertEqual(badge_tool.main(["test"]), 1)
+        self.assertEqual(run.call_count, 2)
 
     @patch.object(badge_tool.shutil, "which")
     @patch.object(badge_tool.importlib.util, "find_spec")
