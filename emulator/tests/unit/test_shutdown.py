@@ -2,6 +2,7 @@
 from argparse import Namespace
 from contextlib import redirect_stderr
 from io import StringIO
+import sys
 import unittest
 from unittest.mock import Mock, patch
 
@@ -71,11 +72,51 @@ class ShutdownTests(unittest.TestCase):
                     self.assertIn("Acquisition worker shutdown failed", diagnostic)
                     self.worker.stop.assert_called_once()
 
+    def test_diagnostic_failure_does_not_mask_primary(self):
+        class LegacyError(ValueError):
+            @property
+            def add_note(self):
+                raise AttributeError("exception notes unavailable")
+
+        for diagnostic_error in (ValueError("closed stream"),
+                                 UnicodeEncodeError("ascii", "é", 0, 1, "invalid"),
+                                 OSError("write failed"), KeyboardInterrupt()):
+            with self.subTest(diagnostic_error=diagnostic_error):
+                primary = LegacyError("render failed")
+                self.draw.side_effect = primary
+                self.worker.stop.return_value = False
+                stderr = Mock()
+                stderr.write.side_effect = diagnostic_error
+                with redirect_stderr(stderr):
+                    with self.assertRaises(LegacyError) as error:
+                        controller.run(self.screen, self.args)
+                self.assertIs(error.exception, primary)
+                stderr.write.assert_called()
+
+    def test_exception_note_failure_does_not_mask_primary(self):
+        class NoteError(ValueError):
+            def add_note(self, message):
+                raise RuntimeError("note failed")
+
+        primary = NoteError("render failed")
+        self.draw.side_effect = primary
+        self.worker.stop.return_value = False
+        with self.assertRaises(NoteError) as error:
+            controller.run(self.screen, self.args)
+        self.assertIs(error.exception, primary)
+
     def test_outer_exception_does_not_hide_shutdown_timeout(self):
         self.worker.stop.return_value = False
         try:
             raise ValueError("unrelated caller exception")
-        except ValueError:
+        except ValueError as outer:
+            # sys.exc_info() remains populated inside a nested call even
+            # when the controller itself has not raised an exception.
+            def stop():
+                self.assertIs(sys.exc_info()[1], outer)
+                return False
+
+            self.worker.stop.side_effect = stop
             with self.assertRaisesRegex(RuntimeError, "shutdown deadline"):
                 controller.run(self.screen, self.args)
 

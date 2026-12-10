@@ -4,10 +4,11 @@ import ast
 import copy
 from contextlib import nullcontext
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from emulator import cli, firmware_inputs
 
@@ -85,24 +86,49 @@ class BoardConsistencyTests(unittest.TestCase):
         parser = argparse.ArgumentParser()
         cli.add_commands(parser.add_subparsers(required=True))
         with tempfile.TemporaryDirectory() as tmp:
-            build = Path(tmp)
+            root = Path(tmp)
+            build = root / "build"
+            build.mkdir()
+            staged = root / "staged"
+            staged.mkdir()
+            source = root / "source"
+            source.mkdir()
+            (source / "main.py").write_text("# fixture", encoding="utf-8")
+            image_id = "sha256:image"
+
+            def docker(command, **kwargs):
+                if command[:3] == ["docker", "image", "inspect"]:
+                    return Mock(stdout=image_id)
+                self.assertEqual(command[:2], ["docker", "run"])
+                # Stand in for the container's staging step, consuming the
+                # environment passed by the real build command.
+                env = dict(item.split("=", 1) for flag, item in zip(command, command[1:])
+                           if flag == "-e")
+                firmware_inputs.stage(source, staged, env["BADGE_VERSION"],
+                                      env["GUEST_HEAP"] == "1")
+                (build / "SHA256SUMS").write_text("fixture", encoding="ascii")
+                return Mock()
+
             with (patch.object(cli, "BUILD", build),
                   patch.object(cli, "locked", return_value=nullcontext(9)),
+                  patch.object(os, "getuid", return_value=1000, create=True),
+                  patch.object(os, "getgid", return_value=1000, create=True),
                   patch.object(cli, "verify_artifacts"),
                   patch.object(cli, "verify_dependencies"),
+                  patch.object(cli.firmware_inputs, "fingerprint", return_value="a" * 64),
+                  patch.object(cli, "child", side_effect=docker) as child,
                   patch.object(cli, "launch") as launch):
+                (build / "builder.identity").write_text(cli.builder_identity(image_id), encoding="ascii")
                 for version in sorted(self.versions):
                     with self.subTest(version=version):
-                        args = parser.parse_args(["emulator", "build", "--badge-version", version])
-                        staged = json.loads(firmware_inputs.staged_config(args.badge_version))
-                        self.assertEqual(staged["badge_version"], version)
-                        fingerprint = "a" * 64
-                        (build / "SHA256SUMS").write_text("fixture", encoding="ascii")
-                        (build / "badge-version").write_text(staged["badge_version"] + ":0", encoding="ascii")
-                        (build / "input.sha256").write_text(fingerprint, encoding="ascii")
-                        (build / "build-profile.sha256").write_text(
-                            cli.profile_digest(version, False, fingerprint), encoding="ascii")
+                        child.reset_mock()
                         launch.reset_mock()
+                        args = parser.parse_args(["emulator", "build", "--badge-version", version, "--force"])
+                        cli.build(args)
+                        self.assertEqual(child.call_count, 2)
+                        config = json.loads((staged / "badge.json").read_text(encoding="utf-8"))
+                        self.assertEqual(config["badge_version"], version)
+                        self.assertEqual(cli.profile(), (version, False))
                         cli.run(parser.parse_args(["emulator", "run"]))
                         launch.assert_called_once()
                         command, heap, fd = launch.call_args.args

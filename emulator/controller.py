@@ -216,16 +216,17 @@ def run(screen, args):
         except BaseException as exc:
             if primary is None:
                 raise
-            message = f"Acquisition worker shutdown failed: {exc!r}"
-            if hasattr(primary, "add_note"):
-                primary.add_note(message)
-            else:
-                # Python 3.10 has no exception notes. A diagnostic failure
-                # must not replace the original controller exception either.
-                try:
+            # Reporting is best effort, including exception formatting,
+            # exception notes and the Python 3.10 stderr fallback.
+            try:
+                message = f"Acquisition worker shutdown failed: {exc!r}"
+                if hasattr(primary, "add_note"):
+                    primary.add_note(message)
+                else:
                     print(message, file=sys.stderr)
-                except OSError:
-                    pass
+            except BaseException:
+                # Never replace the primary controller failure.
+                pass
 
 
 def main():
