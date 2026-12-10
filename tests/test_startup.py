@@ -10,7 +10,9 @@ ROOT = Path(__file__).resolve().parents[1] / "software"
 
 
 def module(name, **attrs):
-    return types.SimpleNamespace(**attrs)
+    result = types.ModuleType(name)
+    vars(result).update(attrs)
+    return result
 
 
 class StartupTests(unittest.TestCase):
