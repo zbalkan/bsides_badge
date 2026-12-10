@@ -106,7 +106,7 @@ python scripts/badge.py emulator restore
 
 This creates the `bsides-firmware-builder:1.0` Docker image containing the firmware packaging tools.
 
-The image needs to be rebuilt when the Dockerfile or its dependencies change.
+The image needs to be rebuilt when the Dockerfile or its dependencies change. The Docker build context contains only the Dockerfile and dependency lock files; firmware sources are supplied through the separate build-time workspace mount.
 
 ### Generate the merged firmware
 
@@ -165,7 +165,7 @@ Start the emulator in the first terminal:
 python scripts/badge.py emulator run
 ```
 
-Run reads the hardware revision and guest instrumentation profile from the existing build metadata and verifies its checksum binding to the artifact manifest. Existing Makefile-era artifacts must be rebuilt once using the new CLI. It never restores or builds. The emulator loads the merged firmware, attaches the virtual peripherals and exposes its TCP control interface on `127.0.0.1:5556`.
+Run reads the hardware revision and guest instrumentation profile from the existing build metadata and verifies its checksum binding to the artifact manifest. It never restores or builds. The emulator loads the merged firmware, attaches the virtual peripherals and exposes its TCP control interface on `127.0.0.1:5556`.
 
 The terminal displays firmware serial output and emulator diagnostics.
 
@@ -177,7 +177,7 @@ Start the interactive controller in a second terminal:
 python scripts/badge.py emulator controller
 ```
 
-The controller displays a single-screen dashboard with persistent help, white-on-black OLED framebuffer, animated RGB LED ring, telemetry and status. Minimum terminal size is 124 columns by 31 rows. Press L to toggle LED colour rendering and T to toggle telemetry detail. Host RSS and peak RSS are sampled once per second using Linux procfs. The controller identifies a unique local esp-emu process by its control endpoint; use `--emulator-pid 1234` to specify a local PID explicitly. Optional guest heap telemetry prints structured samples to the existing firmware console. The host forwards console output and atomically publishes the latest sample in `firmware-build/guest-heap.json`. Run `python scripts/badge.py emulator build --guest-heap` followed by `python scripts/badge.py emulator run` and `python scripts/badge.py emulator controller --guest-heap`. Only staged firmware is instrumented; no GPIO or UART is allocated. Samples are taken every guest second without forced GC; stale samples are unavailable. Minima and peaks reflect samples observed by the reader. Use `python scripts/badge.py emulator benchmark --guest-heap --memory` with the controller closed. Compare against a build without `--guest-heap` with the same workload. Host RSS is not guest RAM. Console capture is local only and still needs runtime qualification.
+The controller displays a single-screen dashboard with persistent help, white-on-black OLED framebuffer, animated RGB LED ring, telemetry and status. Minimum terminal size is 124 columns by 31 rows. Press L to toggle LED colour rendering and T to toggle telemetry detail. Host RSS and peak RSS are sampled once per second using Linux procfs. The controller identifies a unique local esp-emu process by its control endpoint; use `--emulator-pid 1234` to specify a local PID explicitly. Optional guest heap telemetry prints structured samples to the existing firmware console. The host forwards console output and atomically publishes the latest sample in `firmware-build/guest-heap.json`. Run `python scripts/badge.py emulator build --guest-heap` followed by `python scripts/badge.py emulator run` and `python scripts/badge.py emulator controller --guest-heap`. Only staged firmware is instrumented; no GPIO or UART is allocated. Samples are taken every guest second without forced GC; stale samples are unavailable. Minima and peaks reflect samples observed by the reader. The console capture and reader must share the same host monotonic clock namespace. Use `python scripts/badge.py emulator benchmark --guest-heap --memory` with the controller closed. Compare against a build without `--guest-heap` with the same workload. Host RSS is not guest RAM. Console capture is local only and still needs runtime qualification.
 
 Do not expose the emulator control interface to an untrusted network. It permits device resets, peripheral interaction and flash operations. The default configuration binds it to the loopback interface.
 

@@ -2,6 +2,7 @@ import argparse
 from contextlib import nullcontext, redirect_stderr
 from io import StringIO
 import hashlib
+import json
 from pathlib import Path
 import os
 import sys
@@ -63,7 +64,6 @@ class CliTests(unittest.TestCase):
         self.assertFalse(args.force)
         self.assertIs(args.handler, cli.build)
         self.assertIs(self.parse("emulator", "run").handler, cli.run)
-        self.assertIs(self.parse("test").handler, cli.tests)
         for name in ("start", "setup", "verify", "probe", "lock", "test"):
             with self.subTest(name=name), redirect_stderr(StringIO()), self.assertRaises(SystemExit):
                 self.parse("emulator", name)
@@ -77,6 +77,38 @@ class CliTests(unittest.TestCase):
         with cli.locked(0):
             pass
         self.assertTrue(cli.LOCK.exists())
+
+    def test_malformed_dependency_manifest_is_emulator_error(self):
+        path = self.emulator / "dependencies.json"
+        for data in ("{}", "null", "[]", '{"micropython": []}', "{"):
+            with self.subTest(data=data):
+                path.write_text(data, encoding="utf-8")
+                with self.assertRaisesRegex(cli.EmulatorError, "Invalid dependency manifest"):
+                    cli.verify_dependencies()
+
+    def test_invalid_manifest_prevents_complete_cleanup(self):
+        self.mock_host()
+        (self.emulator / "dependencies.json").write_text("{}", encoding="utf-8")
+        artifact = self.build / "micropython.bin"
+        artifact.write_bytes(b"existing")
+        with self.assertRaisesRegex(cli.EmulatorError, "Invalid dependency manifest"):
+            cli.clean(self.parse("emulator", "clean", "--all"))
+        self.assertEqual(artifact.read_bytes(), b"existing")
+
+    def test_cleanup_rejects_non_module_before_removing_files(self):
+        self.mock_host()
+        source = Path(__file__).resolve().parents[3] / "emulator" / "dependencies.json"
+        data = json.loads(source.read_text(encoding="utf-8"))
+        data["esp_emu"]["peripherals"].append("cli.py")
+        (self.emulator / "dependencies.json").write_text(json.dumps(data), encoding="utf-8")
+        files = (self.emulator / "cli.py", self.build / "micropython.bin",
+                 self.emulator / "ssd1306.wasm")
+        for path in files:
+            path.write_bytes(b"existing")
+        with self.assertRaisesRegex(cli.EmulatorError, "expected .wasm module"):
+            cli.clean(self.parse("emulator", "clean", "--all"))
+        for path in files:
+            self.assertEqual(path.read_bytes(), b"existing")
 
     def test_profile_binding(self):
         self.artifacts()
@@ -162,11 +194,17 @@ class CliTests(unittest.TestCase):
         self.assertIn("100.0", command)
         self.assertIn("--led-counterclockwise", command)
 
-    def test_all_suites_run_even_if_first_fails(self):
-        with patch.object(cli.subprocess, "run", side_effect=[Mock(returncode=1), Mock(returncode=0)]) as run:
-            with self.assertRaises(cli.EmulatorError):
-                cli.tests(self.parse("test"))
-        self.assertEqual(run.call_count, 2)
+    def test_invalid_firmware_input_becomes_emulator_error(self):
+        args = self.parse("emulator", "build")
+        with patch.object(cli.firmware_inputs, "fingerprint", side_effect=cli.firmware_inputs.InputError("Unknown firmware asset")):
+            with self.assertRaisesRegex(cli.EmulatorError, "Unknown firmware asset"):
+                cli.input_fingerprint(args, "sha256:image")
+
+    def test_unexpected_fingerprint_value_error_propagates(self):
+        args = self.parse("emulator", "build")
+        with patch.object(cli.firmware_inputs, "fingerprint", side_effect=ValueError("unexpected")):
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                cli.input_fingerprint(args, "sha256:image")
 
     def test_restore_records_builder_identity(self):
         self.mock_host()

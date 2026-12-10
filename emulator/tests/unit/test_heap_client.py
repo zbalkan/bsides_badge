@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -43,12 +44,11 @@ class HeapTests(unittest.TestCase):
             self.assertTrue(path.exists())
 
     def test_client_rejects_invalid_samples(self):
-        import json
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/"heap.json"
             heap = HeapClient(path)
             sample = dict(epoch=0, sequence=0, allocated=100, free=200,
-                          minimum=200, peak=100, received=monotonic())
+                          received=monotonic())
             for data in (b"{", b"{}", json.dumps(dict(sample, allocated=-1)).encode(),
                          json.dumps(dict(sample, received="invalid")).encode()):
                 path.write_bytes(data)
@@ -66,7 +66,29 @@ class HeapTests(unittest.TestCase):
             capture = Capture(path)
             capture.feed(b"HEAP1 BOOT\nHEAP1 0 150 150\n")
             capture.feed(b"HEAP1 BOOT\nHEAP1 0 50 250\n")
-            self.assertEqual((capture.epoch, capture.minimum, capture.peak), (2, 250, 50))
+            record = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual((record["epoch"], record["sequence"], record["free"],
+                              record["allocated"]), (2, 0, 250, 50))
+            self.assertEqual(set(record), {"epoch", "sequence", "allocated", "free", "received"})
+
+    def test_extrema_only_include_reader_observations(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"heap.json"
+            capture = Capture(path)
+            with patch("emulator.console_capture.time.monotonic", return_value=10):
+                capture.feed(b"HEAP1 0 250 50\n")
+            with patch("emulator.heap_client.time.monotonic", return_value=11):
+                heap = HeapClient(path)
+            self.assertFalse(heap.poll(now=11))
+            with patch("emulator.console_capture.time.monotonic", return_value=12):
+                capture.feed(b"HEAP1 1 100 200\n")
+            self.assertTrue(heap.poll(now=12))
+            self.assertEqual((heap.minimum, heap.peak), (200, 100))
+            with patch("emulator.console_capture.time.monotonic", return_value=13):
+                capture.feed(b"HEAP1 2 150 150\n")
+            self.assertTrue(heap.poll(now=13))
+            self.assertEqual((heap.minimum, heap.peak), (150, 150))
 
     def test_publication_failure_does_not_stop_capture(self):
         from unittest.mock import patch

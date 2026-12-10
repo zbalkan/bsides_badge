@@ -55,6 +55,6 @@ def generate(pins, fetch=urlopen):
 
 
 if __name__ == "__main__":
-    # Generate fully before printing; make lock preserves the old file via a temporary file.
+    # Generate fully before printing; redirect to a temporary file before replacing the lock.
     result = generate((HERE / "requirements.pins").read_text(encoding="utf-8"))
     print(result, end="")

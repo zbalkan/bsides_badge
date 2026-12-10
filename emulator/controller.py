@@ -8,6 +8,7 @@ except ModuleNotFoundError as exc:
         raise
     curses = None  # Pure rendering/layout functions remain importable.
 import locale
+import sys
 import time
 import math
 from functools import lru_cache
@@ -160,6 +161,7 @@ def run(screen, args):
     notice_until = 0.0
     snapshot, dropped = worker.mailbox.read()
     worker.start()
+    primary = None
     try:
         while True:
             now = time.monotonic()
@@ -204,9 +206,26 @@ def run(screen, args):
                 else:
                     notice = "Input queued"
                 notice_until = time.monotonic()+0.5
+    except BaseException as exc:
+        primary = exc
+        raise
     finally:
-        if not worker.stop():
-            raise RuntimeError('Acquisition worker did not stop before shutdown deadline')
+        try:
+            if not worker.stop():
+                raise RuntimeError('Acquisition worker did not stop before shutdown deadline')
+        except BaseException as exc:
+            if primary is None:
+                raise
+            message = f"Acquisition worker shutdown failed: {exc!r}"
+            if hasattr(primary, "add_note"):
+                primary.add_note(message)
+            else:
+                # Python 3.10 has no exception notes. A diagnostic failure
+                # must not replace the original controller exception either.
+                try:
+                    print(message, file=sys.stderr)
+                except OSError:
+                    pass
 
 
 def main():

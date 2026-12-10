@@ -20,6 +20,60 @@ CACHE = EMULATOR / ".cache"
 BIN = EMULATOR / "bin"
 
 
+class ManifestError(ValueError):
+    """Invalid dependency manifest data."""
+
+
+def load_manifest(path):
+    """Read and validate the dependency fields used by restore, build and run."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise ManifestError("Invalid dependency manifest: invalid JSON or encoding") from exc
+
+    def require(condition, field):
+        if not condition:
+            raise ManifestError(f"Invalid dependency manifest: {field}")
+
+    def mapping(value, field):
+        require(isinstance(value, dict), field)
+        return value
+
+    def text(value, field):
+        require(isinstance(value, str) and bool(value.strip()), field)
+
+    def digest(value, field):
+        require(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value), field)
+
+    def filename(value, field):
+        text(value, field)
+        require(value not in (".", "..") and "/" not in value and "\\" not in value
+                and ":" not in value and "\x00" not in value, field)
+
+    def archive(value, field):
+        entry = mapping(value, field)
+        filename(entry.get("archive"), field + ".archive")
+        digest(entry.get("sha256"), field + ".sha256")
+
+    root = mapping(data, "root")
+    mp = mapping(root.get("micropython"), "micropython")
+    text(mp.get("url"), "micropython.url")
+    digest(mp.get("sha256"), "micropython.sha256")
+    esp = mapping(root.get("esp_emu"), "esp_emu")
+    text(esp.get("release_url"), "esp_emu.release_url")
+    platforms = mapping(esp.get("platforms"), "esp_emu.platforms")
+    require(bool(platforms), "esp_emu.platforms")
+    for name, entry in platforms.items():
+        archive(entry, f"esp_emu.platforms.{name}")
+    archive(esp.get("examples"), "esp_emu.examples")
+    peripherals = esp.get("peripherals")
+    require(isinstance(peripherals, list) and bool(peripherals), "esp_emu.peripherals")
+    for name in peripherals:
+        filename(name, "esp_emu.peripherals[]")
+        require(Path(name).suffix == ".wasm", "esp_emu.peripherals[]: expected .wasm module")
+    return data
+
+
 def sha256(path):
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -82,7 +136,7 @@ def install_member(archive, name, destination, mode=0o644):
 
 
 def setup():
-    manifest = json.loads((EMULATOR / "dependencies.json").read_text())
+    manifest = load_manifest(EMULATOR / "dependencies.json")
     mp = manifest["micropython"]
     esp = manifest["esp_emu"]
     if platform.system() != "Linux" or platform.machine() not in esp["platforms"]:

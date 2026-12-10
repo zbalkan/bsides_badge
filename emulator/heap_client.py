@@ -34,12 +34,13 @@ class HeapClient:
             if len(data) > 1024:
                 raise ValueError("Oversized sample")
             sample = json.loads(data)
-            epoch, sequence, allocated, free, minimum, peak = (
-                sample[key] for key in ("epoch", "sequence", "allocated", "free", "minimum", "peak"))
+            epoch, sequence, allocated, free = (
+                sample[key] for key in ("epoch", "sequence", "allocated", "free"))
+            # Producer and reader use the same host monotonic clock namespace.
             received = sample["received"]
-            if any(type(v) is not int or v < 0 for v in (epoch, sequence, allocated, free, minimum, peak)):
+            if any(type(v) is not int or v < 0 for v in (epoch, sequence, allocated, free)):
                 raise ValueError("Invalid sample")
-            if not 0 < allocated + free <= 512*1024 or minimum > free or peak < allocated:
+            if not 0 < allocated + free <= 512*1024:
                 raise ValueError("Invalid heap values")
             if type(received) not in (int, float):
                 raise ValueError("Invalid timestamp")

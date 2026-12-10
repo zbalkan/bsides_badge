@@ -465,6 +465,16 @@ def add_metadata_options(parser: argparse.ArgumentParser) -> None:
         help="skip existing settings and create badge.json from defaults")
 
 
+def command_test(args):
+    suites = ["tests"] if args.app else ["emulator/tests/unit"] if args.emulator else ["emulator/tests/unit", "tests"]
+    failed = False
+    for suite in suites:
+        result = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", suite, "-v"], cwd=ROOT)
+        failed |= result.returncode != 0
+    if failed:
+        raise BadgeToolError("Regression tests failed")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -497,6 +507,12 @@ def build_parser() -> argparse.ArgumentParser:
     name.add_argument("--skip-version-check", action="store_true")
     name.add_argument("--no-git-info", action="store_true")
     name.set_defaults(handler=command_name)
+    test = subparsers.add_parser("test", help="run regression tests")
+    group = test.add_mutually_exclusive_group()
+    group.add_argument("--app", action="store_true")
+    group.add_argument("--emulator", action="store_true")
+    test.set_defaults(handler=command_test)
+
     # The script directory is sys.path[0] when executed directly.
     if str(ROOT) not in sys.path:
         sys.path.insert(0, str(ROOT))
@@ -510,7 +526,7 @@ def main(argv: list[str] | None = None) -> int:
     from emulator.cli import EmulatorError
     try:
         final_line = args.handler(args)
-    except (BadgeToolError, EmulatorError, ValueError, OSError,
+    except (BadgeToolError, EmulatorError, OSError,
             subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
         print("error: {}".format(exc), file=sys.stderr)
         return 1

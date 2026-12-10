@@ -2,7 +2,6 @@
 import argparse
 from contextlib import contextmanager
 import hashlib
-import json
 import math
 import os
 from pathlib import Path
@@ -66,7 +65,10 @@ def child(command, **kwargs):
 
 
 def manifest():
-    return json.loads((EMULATOR / "dependencies.json").read_text(encoding="utf-8"))
+    try:
+        return dependencies.load_manifest(EMULATOR / "dependencies.json")
+    except dependencies.ManifestError as exc:
+        raise EmulatorError(str(exc)) from exc
 
 
 def verify_dependencies():
@@ -87,7 +89,10 @@ def verify_dependencies():
         (items[1][0], "esp-emu", EMULATOR / "bin" / "esp-emu"),
         *((items[2][0], name, EMULATOR / name) for name in esp["peripherals"]),
     ]:
-        expected = hashlib.sha256(dependencies.member_bytes(archive, name)).hexdigest()
+        try:
+            expected = hashlib.sha256(dependencies.member_bytes(archive, name)).hexdigest()
+        except ValueError as exc:
+            raise EmulatorError(f"Invalid restored dependency: {exc}") from exc
         if not installed.is_file() or dependencies.sha256(installed) != expected:
             raise EmulatorError(f"Missing or invalid dependency {name}; run emulator restore")
     if not os.access(EMULATOR / "bin" / "esp-emu", os.X_OK):
@@ -168,6 +173,13 @@ def builder_identity(image_id):
     return digest.hexdigest()
 
 
+def input_fingerprint(args, image_id):
+    try:
+        return firmware_inputs.fingerprint(args.badge_version, image_id, args.guest_heap)
+    except firmware_inputs.InputError as exc:
+        raise EmulatorError(str(exc)) from exc
+
+
 def build(args):
     with locked(args.lock_timeout) as fd:
         verify_dependencies()
@@ -178,7 +190,7 @@ def build(args):
                 raise EmulatorError("Builder inputs changed; run emulator restore")
         except (OSError, subprocess.CalledProcessError) as exc:
             raise EmulatorError("Builder unavailable; run emulator restore") from exc
-        digest = firmware_inputs.fingerprint(args.badge_version, image_id, args.guest_heap)
+        digest = input_fingerprint(args, image_id)
         if not args.force:
             try:
                 if profile() == (args.badge_version, args.guest_heap) and (BUILD / "input.sha256").read_text().strip() == digest:
@@ -203,7 +215,7 @@ def build(args):
             subprocess.run(["docker", "rm", "-f", container_name], cwd=ROOT, check=False)
             raise
         verify_artifacts()
-        if firmware_inputs.fingerprint(args.badge_version, image_id, args.guest_heap) != digest:
+        if input_fingerprint(args, image_id) != digest:
             raise EmulatorError("Firmware inputs changed during build; rebuild")
         atomic_text(BUILD / "badge-version", f"{args.badge_version}:{int(args.guest_heap)}\n")
         atomic_text(BUILD / "input.sha256", digest + "\n")
@@ -301,10 +313,11 @@ def client(args):
 def clean(args):
     with locked(args.lock_timeout):
         if args.all:
+            peripherals = manifest()["esp_emu"]["peripherals"]
             for directory in (BUILD, EMULATOR / "bin", EMULATOR / ".cache"):
                 if directory.exists():
                     shutil.rmtree(directory)
-            for name in manifest()["esp_emu"]["peripherals"]:
+            for name in peripherals:
                 (EMULATOR / name).unlink(missing_ok=True)
         else:
             for name in GENERATED:
@@ -313,22 +326,7 @@ def clean(args):
             (EMULATOR / name).unlink(missing_ok=True)
 
 
-def tests(args):
-    suites = ["tests"] if args.app else ["emulator/tests/unit"] if args.emulator else ["emulator/tests/unit", "tests"]
-    failed = False
-    for suite in suites:
-        result = subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", suite, "-v"], cwd=ROOT)
-        failed |= result.returncode != 0
-    if failed:
-        raise EmulatorError("Regression tests failed")
-
-
 def add_commands(subparsers):
-    test = subparsers.add_parser("test", help="run regression tests")
-    group = test.add_mutually_exclusive_group()
-    group.add_argument("--app", action="store_true")
-    group.add_argument("--emulator", action="store_true")
-    test.set_defaults(handler=tests)
     emulator = subparsers.add_parser("emulator", help="manage virtual badges")
     commands = emulator.add_subparsers(dest="emulator_command", required=True)
     for name, handler, help_text in (

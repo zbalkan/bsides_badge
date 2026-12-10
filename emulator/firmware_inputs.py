@@ -9,28 +9,32 @@ ROOT = Path(__file__).resolve().parent.parent
 VERSIONS = ("2025", "2025_prototype", "2026")
 
 
+class InputError(ValueError):
+    """Invalid firmware input or staging configuration."""
+
+
 def source_files(root):
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
         if any(part.startswith(".") or part == "__pycache__" for part in relative.parts):
             continue
         if path.is_symlink():
-            raise ValueError(f"Symlink not supported: {path}")
+            raise InputError(f"Symlink not supported: {path}")
         if path.is_dir():
             continue
         if not path.is_file():
-            raise ValueError(f"Unsupported source entry: {path}")
+            raise InputError(f"Unsupported source entry: {path}")
         if path.name in ("badge.json", "params.json", "id.txt", "yourname.txt") or path.suffix in (".log", ".pyc", ".pyo"):
             continue
         if path.suffix not in (".py", ".pem", ".json"):
-            raise ValueError(f"Unknown firmware asset: {relative}; update staging policy explicitly")
+            raise InputError(f"Unknown firmware asset: {relative}; update staging policy explicitly")
         yield relative, path
 
 
 def staged_config(version):
     # Runtime defaults are defined by badge_config.py. Do not include local identity.
     if version not in VERSIONS:
-        raise ValueError("Unsupported badge revision")
+        raise InputError("Unsupported badge revision")
     return (json.dumps({"badge_version": version, "device_id": "", "holder_name": "",
                         "git_commit": "unknown"}, sort_keys=True) + "\n").encode()
 
@@ -46,7 +50,7 @@ def stage(source, destination, version, guest_heap=False):
         text = target.read_text(encoding="utf-8")
         anchor = "    await asyncio.gather(*tasks)"
         if text.count(anchor) != 1:
-            raise ValueError("Guest telemetry insertion point changed")
+            raise InputError("Guest telemetry insertion point changed")
         target.write_text(text.replace(anchor, "    from guest_heap import sample_heap\n    tasks.append(sample_heap())\n" + anchor), encoding="utf-8")
         shutil.copyfile(ROOT / "emulator/guest_heap.py", destination / "guest_heap.py")
 

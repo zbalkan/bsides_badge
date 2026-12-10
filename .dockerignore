@@ -1,14 +1,8 @@
-.git
-firmware-build/
-emulator/*.jsonl
-emulator/*.wasm
-emulator/parts/
-emulator/oled.png
-**/__pycache__/
-.pytest_cache/
-.venv/
-emulator/bin/
-emulator/.cache/
-
-.cache/
-**/.cache/
+# Only the image definition and its dependency locks are build inputs.
+# Firmware generation uses the separate runtime workspace mount.
+**
+!emulator/
+emulator/**
+!emulator/Dockerfile
+!emulator/requirements-build.lock
+!emulator/requirements.lock
