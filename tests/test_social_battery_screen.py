@@ -2,8 +2,10 @@
 
 import ast
 import asyncio
+import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "software" / "bsides.py").read_text(encoding="utf-8")
@@ -38,6 +40,7 @@ class FakeOled(list):
 class FakeBattery:
     MIN_LEVEL = 1
     MAX_LEVEL = 5
+    DEFAULT_LEVEL = 3
     def draw_oled(self, oled, level):
         oled.append(level)
 
@@ -49,11 +52,14 @@ class MenuScreen(Screen):
 class SocialBatteryScreenTests(unittest.TestCase):
     def setUp(self):
         self.oled = FakeOled()
+        self.battery = FakeBattery()
+        patcher = patch.dict(sys.modules, {"social_battery": self.battery})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         self.context = {
             "Screen": Screen,
             "MenuScreen": MenuScreen,
-            "social_battery_level": 3,
-            "social_battery": FakeBattery(),
+            "social_battery_level": None,
             "BTN_NEXT": 1,
             "BTN_PREV": 2,
             "BTN_SELECT": 3,
@@ -67,13 +73,18 @@ class SocialBatteryScreenTests(unittest.TestCase):
     def press(self, button):
         return asyncio.run(self.screen.handle_button(button))
 
+    def test_first_entry_initialises_default_level(self):
+        self.assertEqual(self.context["social_battery_level"], self.battery.DEFAULT_LEVEL)
+        self.assertIs(self.context["social_battery"], self.battery)
+
     def test_level_changes_remain_in_ram(self):
         self.press(1)
         self.assertEqual(self.context["social_battery_level"], 4)
         result = self.press(4)
         self.assertIsInstance(result, MenuScreen)
         reopened = self.context["SocialBatteryScreen"](self.oled)
-        self.assertEqual(reopened.level, 4)
+        reopened.render()
+        self.assertEqual(self.oled, [4])
 
     def test_select_does_not_write_or_exit(self):
         self.assertIs(self.press(3), self.screen)
@@ -82,10 +93,10 @@ class SocialBatteryScreenTests(unittest.TestCase):
     def test_navigation_clamps_to_five_levels(self):
         for _ in range(10):
             self.press(1)
-        self.assertEqual(self.screen.level, 5)
+        self.assertEqual(self.context["social_battery_level"], 5)
         for _ in range(10):
             self.press(2)
-        self.assertEqual(self.screen.level, 1)
+        self.assertEqual(self.context["social_battery_level"], 1)
 
     def test_all_button_transitions(self):
         expected = ((1, 2, 1), (2, 3, 1), (3, 4, 2),
@@ -97,7 +108,6 @@ class SocialBatteryScreenTests(unittest.TestCase):
                     self.context["social_battery_level"] = level
                     self.screen = self.context["SocialBatteryScreen"](self.oled)
                     result = self.press(button)
-                    self.assertEqual(self.screen.level, target)
                     self.assertEqual(self.context["social_battery_level"], target)
                     if button == 4:
                         self.assertIsInstance(result, MenuScreen)
@@ -139,7 +149,6 @@ class SocialBatteryScreenTests(unittest.TestCase):
         self.screen.update_contrast(59999)
         self.assertEqual(self.oled.contrast_calls, [32])
         self.assertIs(self.press(3), self.screen)
-        self.assertEqual(self.screen.level, 3)
         self.assertEqual(self.context["social_battery_level"], 3)
         self.assertEqual(self.oled.contrast_calls, [32, 255])
         self.screen.update_contrast(60000)
@@ -186,6 +195,27 @@ class SocialBatteryScreenTests(unittest.TestCase):
 
 
 class SocialBatteryIntegrationTests(unittest.TestCase):
+    def test_module_initialisation_defers_social_import(self):
+        level_node = next(node for node in TREE.body
+                          if isinstance(node, ast.Assign)
+                          and any(isinstance(target, ast.Name)
+                                  and target.id == "social_battery_level"
+                                  for target in node.targets))
+        imports = [node for node in TREE.body
+                   if isinstance(node, (ast.Import, ast.ImportFrom))]
+        for node in imports:
+            names = [alias.name for alias in node.names]
+            self.assertNotIn("social_battery", names)
+            self.assertNotEqual(getattr(node, "module", None), "social_battery")
+        callback = next(node for node in TREE.body
+                        if getattr(node, "name", None) == "social_battery_frame")
+        context = dict(Screen=Screen, screen=None)
+        exec(compile(ast.Module(body=CONTRAST_NODES + [level_node, SCREEN, callback],
+                                type_ignores=[]), "bsides.py", "exec"), context)
+        self.assertIsNone(context["social_battery_level"])
+        self.assertIsNone(context["social_battery_frame"]())
+        self.assertNotIn("social_battery", context)
+
     def test_menu_ui_and_led_lifecycle(self):
         import importlib.util
         from unittest.mock import Mock, patch
@@ -201,7 +231,7 @@ class SocialBatteryIntegrationTests(unittest.TestCase):
         oled = Mock()
         writer = Mock()
         event = Mock()
-        context = dict(Screen=Screen, social_battery=battery,
+        context = dict(Screen=Screen,
                        rgb_leds=SimpleNamespace(NEOPIXEL_COUNT=16),
                        led_brightness=SimpleNamespace(value=100),
                        wri20=writer, BTN_NEXT=1, BTN_PREV=2,
@@ -261,9 +291,10 @@ class SocialBatteryIntegrationTests(unittest.TestCase):
                     faces.append(oled.blit.call_args.args[0])
                     social_transfers.append(oled.show.call_count - previous_writes)
 
-        with patch.object(battery, "_face_frame",
-                          side_effect=lambda i: battery.FACES[i]):
-            asyncio.run(scenario())
+        with patch.dict(sys.modules, {"social_battery": battery}):
+            with patch.object(battery, "_face_frame",
+                              side_effect=lambda i: battery.FACES[i]):
+                asyncio.run(scenario())
         neutral = [(255, 200, 0)] * 10 + [(0, 0, 0)] * 6
         happy = [(120, 220, 0)] * 13 + [(0, 0, 0)] * 3
         self.assertEqual(frames, [None] * social_index

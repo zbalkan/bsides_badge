@@ -9,7 +9,6 @@ from machine import Pin, I2C, RTC
 import ssd1306
 import bsides_logo
 import rgb_leds
-import social_battery
 from badge_config import (
     format_device_id, hardware_for, load_badge_config, save_badge_config)
 from battery import estimate_soc, read_battery_voltage
@@ -100,7 +99,7 @@ led_sat        = Parameter("Saturation", 100, 100)
 led_speed      = Parameter("Speed", 30, 100)
 plugin_effect = Parameter("Plugin_effect", 0, 4)
 game_lights_off = Parameter("GameLightsOff", 1, 1)
-social_battery_level = social_battery.DEFAULT_LEVEL
+social_battery_level = None
 
 # -----------------------
 # Badge configuration storage
@@ -815,14 +814,17 @@ class SocialBatteryScreen(Screen):
     """Show and adjust the social battery level held in RAM."""
     def __init__(self, oled):
         super().__init__(oled)
-        self.level = social_battery_level
+        global social_battery, social_battery_level
+        import social_battery
+        if social_battery_level is None:
+            social_battery_level = social_battery.DEFAULT_LEVEL
         self._rendered_level = None
         self._dimmed = False
 
     def render(self):
-        if self.level != self._rendered_level:
-            social_battery.draw_oled(self.oled, self.level)
-            self._rendered_level = self.level
+        if social_battery_level != self._rendered_level:
+            social_battery.draw_oled(self.oled, social_battery_level)
+            self._rendered_level = social_battery_level
 
     def update_contrast(self, inactive_ms):
         # Stay dimmed until interaction, even if the tick counter wraps.
@@ -836,14 +838,13 @@ class SocialBatteryScreen(Screen):
             self.oled.contrast(OLED_FULL_CONTRAST)
             self._dimmed = False
         if btn == BTN_NEXT:
-            self.level = min(social_battery.MAX_LEVEL, self.level + 1)
+            social_battery_level = min(social_battery.MAX_LEVEL, social_battery_level + 1)
         elif btn == BTN_PREV:
-            self.level = max(social_battery.MIN_LEVEL, self.level - 1)
+            social_battery_level = max(social_battery.MIN_LEVEL, social_battery_level - 1)
         elif btn == BTN_BACK:
             return MenuScreen(self.oled)
         else:
             return self
-        social_battery_level = self.level
         return self
 
 
@@ -895,7 +896,7 @@ def social_battery_frame():
     global _social_frame_level, _social_frame_brightness, _social_frame
     if not isinstance(screen, SocialBatteryScreen):
         return None
-    level = screen.level
+    level = social_battery_level
     brightness = led_brightness.value
     if level != _social_frame_level or brightness != _social_frame_brightness:
         _social_frame = social_battery.gauge_pixels(
