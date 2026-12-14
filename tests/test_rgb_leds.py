@@ -4,6 +4,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,14 +31,17 @@ class FakePin:
         self.mode = mode
 
 
-sys.modules.setdefault("uasyncio", asyncio)
-sys.modules.setdefault("neopixel", types.SimpleNamespace(NeoPixel=FakeNeoPixel))
-sys.modules.setdefault("machine", types.SimpleNamespace(Pin=FakePin))
 SPEC = importlib.util.spec_from_file_location(
     "rgb_leds_test", ROOT / "software" / "rgb_leds.py")
 rgb_leds = importlib.util.module_from_spec(SPEC)
 assert SPEC.loader is not None
-SPEC.loader.exec_module(rgb_leds)
+with patch.dict(sys.modules, {
+        "uasyncio": asyncio,
+        "neopixel": types.SimpleNamespace(NeoPixel=FakeNeoPixel),
+        "machine": types.SimpleNamespace(Pin=FakePin),
+        "time": types.SimpleNamespace(ticks_ms=lambda: 0, ticks_diff=lambda a, b: a - b),
+}):
+    SPEC.loader.exec_module(rgb_leds)
 
 
 class Parameter:
@@ -69,8 +73,6 @@ class RgbLedTests(unittest.TestCase):
         self.assertEqual(pixels.writes, 1)
 
     def test_game_mute_clears_strip_once_and_restores_effect(self):
-        from unittest.mock import patch
-
         pixels = FakeNeoPixel(3, 16)
         muted = False
         snapshots = []
@@ -95,6 +97,44 @@ class RgbLedTests(unittest.TestCase):
         self.assertEqual(snapshots[1][0], [(0, 0, 0)] * 16)
         self.assertEqual(snapshots[1][1], snapshots[2][1])
         self.assertTrue(any(color != (0, 0, 0) for color in snapshots[3][0]))
+
+    def test_off_cache_after_real_startup_and_effect_transitions(self):
+        pixels = FakeNeoPixel(3, 16)
+        effect = Parameter(0, 10)
+        muted = False
+        snapshots = []
+        # The real startup animation is 32 frames (16 LEDs, two phases).
+        transitions = {34: (0, True), 36: (0, False),
+                       38: (1, False), 40: (1, True),
+                       42: (0, True), 44: (0, False),
+                       46: (1, False), 47: (0, False)}
+
+        async def sleep_ms(delay):
+            nonlocal muted
+            self.assertEqual(delay, 20)
+            snapshots.append((list(pixels), pixels.writes))
+            count = len(snapshots)
+            if count in transitions:
+                effect.value, muted = transitions[count]
+            if count == 50:
+                raise asyncio.CancelledError()
+
+        with patch.object(rgb_leds.asyncio, "sleep_ms", sleep_ms, create=True):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(rgb_leds.neopixel_task(
+                    pixels, effect, Parameter(10), Parameter(180),
+                    Parameter(100), Parameter(30), lambda: muted))
+
+        black = [(0, 0, 0)] * 16
+        self.assertTrue(any(color != (0, 0, 0) for color in snapshots[0][0]))
+        self.assertEqual(snapshots[31], (black, 32))
+        self.assertEqual(snapshots[32:38], [(black, 33)] * 6)
+        self.assertEqual([s[1] for s in snapshots[38:40]], [34, 35])
+        self.assertNotEqual(snapshots[38][0], black)
+        self.assertEqual(snapshots[40:46], [(black, 36)] * 6)
+        self.assertNotEqual(snapshots[46][0], black)
+        self.assertEqual(snapshots[46][1], 37)
+        self.assertEqual(snapshots[47:], [(black, 38)] * 3)
 
     def test_ui_module_contains_no_led_effect_implementations(self):
         source = (ROOT / "software" / "bsides.py").read_text(encoding="utf-8")
