@@ -74,7 +74,7 @@ class UiRenderingTests(unittest.TestCase):
             asyncio.run(badge.ui_task(self.oled))
         self.assertEqual(states, [
             ("MenuScreen", 1, 1), ("MenuScreen", 0, 2),
-            ("MenuScreen", 6, 3), ("MenuScreen", 0, 4),
+            ("MenuScreen", 7, 3), ("MenuScreen", 0, 4),
             ("AboutScreen", None, 5), ("MenuScreen", 0, 6),
         ])
 
