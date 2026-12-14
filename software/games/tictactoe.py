@@ -6,7 +6,6 @@ import uasyncio as asyncio
 import bsides
 
 
-GAME_NAME = "Tic-tac-toe"
 
 # Badge-to-badge link: same wiring as Pong. Hardware UART1 on the UART pads
 # (GPIO20/GPIO21 on the ESP32-C3), TX cross-wired to RX, plus GND.
@@ -99,9 +98,8 @@ class TicTacToeScreen:
         self.oled = oled
         self.my_id = bsides.device_id
 
-        self.uart = machine.UART(UART_ID, baudrate=UART_BAUD,
-                                 tx=machine.Pin(UART_TX),
-                                 rx=machine.Pin(UART_RX), timeout=0)
+        self.uart = None
+        self._tasks = []
 
         self.running = True
         self.peer_id = None
@@ -115,9 +113,13 @@ class TicTacToeScreen:
         self._clear_game()
         self._start_link()
 
-        self._tasks = [asyncio.create_task(self._loop()),
-                       asyncio.create_task(self._rx())]
+    async def start(self):
+        self.uart = machine.UART(UART_ID, baudrate=UART_BAUD,
+                                 tx=machine.Pin(UART_TX),
+                                 rx=machine.Pin(UART_RX), timeout=0)
         self.render()
+        self._tasks.append(asyncio.create_task(self._loop()))
+        self._tasks.append(asyncio.create_task(self._rx()))
 
     # ---------- state helpers ----------
     def _clear_game(self):
@@ -383,13 +385,21 @@ class TicTacToeScreen:
 
     async def _stop(self):
         self.running = False
-        for t in self._tasks:
-            t.cancel()
-        await asyncio.sleep_ms(0)
+        tasks = self._tasks
+        self._tasks = ()
+        for task in tasks:
+            task.cancel()
         try:
-            self.uart.deinit()
-        except Exception:
-            pass
+            for task in tasks:
+                await bsides.await_game_task(task)
+        finally:
+            uart = self.uart
+            self.uart = None
+            if uart is not None:
+                try:
+                    uart.deinit()
+                except Exception as exc:
+                    print("Cannot deinitialise game UART:", exc)
 
     # ---------- drawing ----------
     def _center6(self, text, y):
@@ -532,5 +542,5 @@ class TicTacToeScreen:
         return self
 
 
-# Contract used by bsides.discover_games().
+# Game screen entry point.
 GameScreen = TicTacToeScreen
